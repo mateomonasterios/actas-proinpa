@@ -176,7 +176,7 @@ async function sttTexto(STT: string, data: Blob, ext: string, mime: string, prom
   if (STT === "openai" || STT === "groq") {
     const url = STT === "openai" ? "https://api.openai.com/v1/audio/transcriptions" : "https://api.groq.com/openai/v1/audio/transcriptions";
     const key = STT === "openai" ? await claveOpenAI() : env("GROQ_API_KEY");
-    const modelos = STT === "openai" ? ["gpt-4o-transcribe", "whisper-1"] : ["whisper-large-v3"];
+    const modelos = STT === "openai" ? ["gpt-4o-mini-transcribe", "whisper-1"] : ["whisper-large-v3"];
     let ultimo: unknown;
     for (const modelo of modelos) {
       const fd = new FormData();
