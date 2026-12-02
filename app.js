@@ -348,8 +348,11 @@ async function transcribeOne(n, inicio) {
       S.segs.sort((x, y) => x.t - y.t);
       const a = (S.audios || []).find(x => x.n === n); if (a) a.transcrito = true;
       save(); if (!document.hidden) renderTranscript();
+      return true;
     }
+    if (r.stt) { const a = (S.audios || []).find(x => x.n === n); if (a) a.transcrito = true; save(); return true; } // tramo sin voz
   } catch (e) { console.warn("transcripción", e); }
+  return false;
 }
 async function renderAudioLine() {
   const pend = ((await idbDo("readonly", st => st.count())) || 0) + memQueue.length;
@@ -383,7 +386,23 @@ function cleanSubs(txt) {
     .filter(l => !/^\d+$/.test(l.trim()) && !/-->/.test(l) && !/^(NOTE|STYLE)/.test(l.trim()))
     .join(" ").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
 }
+// Texto que en realidad es un archivo binario leído como texto (audio, imagen…): no se acepta.
+function pareceBinario(txt) {
+  const t = String(txt || "").slice(0, 4000); if (!t) return false;
+  const malos = (t.match(/[\uFFFD\u0000-\u0008\u000E-\u001F]/g) || []).length;
+  return malos / t.length > 0.05;
+}
+// Limpia del registro los tramos ilegibles que quedaron de importar un audio como si fuera texto.
+function limpiarBinario() {
+  const antes = S.segs.length;
+  S.segs = S.segs.filter(s => s.mark || !pareceBinario(s.x));
+  // quita los encabezados de importación que quedaron sin contenido
+  S.segs = S.segs.filter((s, i) => !(s.imp && (!S.segs[i + 1] || S.segs[i + 1].mark)));
+  if (S.segs.length !== antes) { save(true); return true; }
+  return false;
+}
 function importText(txt, label) {
+  if (pareceBinario(txt)) { toast("Ese archivo no es texto. Si es un audio, súbelo con el botón de audio para transcribirlo."); return; }
   txt = cleanSubs(txt); if (!txt) { toast("El texto está vacío."); return; }
   if (!S.created) { toast("Primero crea la reunión."); openCreate(); return; }
   const t = Math.round(curElapsed());
@@ -394,9 +413,76 @@ function importText(txt, label) {
   save(true); renderTranscript(); toast("Transcripción añadida al registro.");
 }
 $("fileIn").addEventListener("change", e => {
-  const f = e.target.files[0]; if (!f) return;
-  const r = new FileReader(); r.onload = () => importText(String(r.result), f.name); r.readAsText(f); e.target.value = "";
+  const f = e.target.files[0]; if (!f) return; e.target.value = "";
+  if (esAudio(f)) { importAudio(f); return; }
+  const r = new FileReader(); r.onload = () => importText(String(r.result), f.name); r.readAsText(f);
 });
+$("audioIn").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; if (f) importAudio(f); });
+
+/* ---------- importar un archivo de audio (grabadora del celular, WhatsApp, etc.) ---------- */
+const AUDIO_EXT = ["m4a", "mp3", "wav", "ogg", "oga", "opus", "webm", "aac", "amr", "3gp", "3gpp", "flac", "mp4", "mpeg", "mpga", "wma", "caf"];
+const esAudio = f => /^(audio|video)\//.test(f.type || "") || AUDIO_EXT.includes(extOf(f.name || ""));
+// Formatos que el servidor puede transcribir tal cual (y el tipo con que se guardan).
+const DIRECTO = { m4a: "audio/mp4", mp4: "audio/mp4", mp3: "audio/mpeg", mpeg: "audio/mpeg", mpga: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", oga: "audio/ogg", webm: "audio/webm" };
+const MAX_DIRECTO = 24 * 1024 * 1024;
+function wav16(buf, desde, hasta) {
+  // mezcla a mono y escribe WAV PCM de 16 bits
+  const n = hasta - desde, out = new DataView(new ArrayBuffer(44 + n * 2)), ch = buf.numberOfChannels, sr = buf.sampleRate;
+  const w = (o, t) => { for (let i = 0; i < t.length; i++) out.setUint8(o + i, t.charCodeAt(i)); };
+  w(0, "RIFF"); out.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt "); out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, sr, true); out.setUint32(28, sr * 2, true);
+  out.setUint16(32, 2, true); out.setUint16(34, 16, true); w(36, "data"); out.setUint32(40, n * 2, true);
+  const datos = []; for (let c = 0; c < ch; c++) datos.push(buf.getChannelData(c));
+  for (let i = 0; i < n; i++) {
+    let v = 0; for (let c = 0; c < ch; c++) v += datos[c][desde + i]; v = Math.max(-1, Math.min(1, v / ch));
+    out.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7FFF, true);
+  }
+  return new Blob([out], { type: "audio/wav" });
+}
+async function importAudio(f) {
+  if (!S.created) { toast("Primero crea la reunión."); openCreate(); return; }
+  if (YO && YO.rol === "lector") { toast("Tu cuenta es de solo lectura."); return; }
+  if (!YO || !YO.stt) { toast("La transcripción de audio en el servidor no está activa. Exporta el texto desde la grabadora y súbelo aquí."); return; }
+  if (live) { toast("Pausa la grabación antes de importar un audio."); return; }
+  const p = $("impProg"); p.hidden = false; p.style.color = "";
+  const ext = extOf(f.name || ""), base = Math.round(curElapsed());
+  try {
+    let tramos = [];
+    if (DIRECTO[ext] && f.size <= MAX_DIRECTO) {
+      tramos = [{ blob: new Blob([f], { type: DIRECTO[ext] }), inicio: 0, dur: 0 }];
+    } else {
+      // formato no admitido o archivo grande: se decodifica en el celular y se corta en tramos de 2 minutos
+      p.textContent = `Preparando ${f.name}…`;
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) throw new Error("este navegador no puede leer ese audio");
+      let ctx; try { ctx = new Ctx({ sampleRate: 16000 }); } catch { ctx = new Ctx(); }
+      let buf;
+      try { buf = await ctx.decodeAudioData(await f.arrayBuffer()); }
+      catch { throw new Error("no se pudo leer ese formato de audio. Conviértelo a MP3 o M4A e inténtalo de nuevo"); }
+      finally { try { ctx.close(); } catch {} }
+      const paso = buf.sampleRate * SEG_MS / 1000;
+      for (let i = 0; i < buf.length; i += paso) {
+        const fin = Math.min(buf.length, i + paso);
+        tramos.push({ blob: wav16(buf, i, fin), inicio: Math.round(i / buf.sampleRate * 1000), dur: Math.round((fin - i) / buf.sampleRate * 1000) });
+      }
+    }
+    S.segs.push({ t: base, x: "— Audio importado: " + f.name + " —", mark: true, imp: true }); save(true); renderTranscript();
+    let hechos = 0;
+    for (let i = 0; i < tramos.length; i++) {
+      const tr = tramos[i], n = S.audioN++, inicio = base + tr.inicio;
+      p.textContent = `Subiendo ${f.name}${tramos.length > 1 ? `: tramo ${i + 1} de ${tramos.length}` : ""}…`;
+      const u = await api("audio_url", { reunion_id: S.id, n, tipo: tr.blob.type, inicio_ms: inicio, dur_ms: tr.dur, bytes: tr.blob.size });
+      const { error } = await sb.storage.from(BUCKET).uploadToSignedUrl(u.path, u.token, tr.blob, { contentType: tr.blob.type, upsert: true });
+      if (error) throw new Error("no se pudo subir el audio (" + (error.message || error) + ")");
+      S.audios = S.audios || []; S.audios.push({ n, inicio_ms: inicio, dur_ms: tr.dur, transcrito: false, subido: true }); save();
+      p.textContent = `Transcribiendo ${f.name}${tramos.length > 1 ? `: tramo ${i + 1} de ${tramos.length}` : ""}…`;
+      if (await transcribeOne(n, inicio)) hechos++;
+    }
+    renderAudioLine();
+    p.textContent = hechos === tramos.length ? "Listo: el audio quedó transcrito en el registro." : `Se transcribieron ${hechos} de ${tramos.length} tramos. Usa «Transcribir audio pendiente» para reintentar.`;
+    if (hechos !== tramos.length) p.style.color = "var(--rec)";
+  } catch (e) { p.textContent = "No se pudo importar el audio: " + (e.message || e) + "."; p.style.color = "var(--rec)"; }
+}
 $("pasteBtn").addEventListener("click", () => { importText($("pasteIn").value, "texto pegado"); $("pasteIn").value = ""; });
 
 /* =========================================================
@@ -840,6 +926,7 @@ $("passSave").onclick = async () => {
    Arranque
    ========================================================= */
 function renderAll() {
+  if (limpiarBinario()) toast("Se quitó del registro un texto ilegible (un audio que se había importado como texto).");
   renderMeta(); renderPeople(); renderAgenda(); renderQuorum(); renderTranscript(); renderClock(); renderActa(); renderHist(); renderCtx(); renderAudioLine();
   if (!live) {
     if (S.estado === "grabando" && !S.concluida) setState("paused", "En pausa · " + fmt(S.elapsed) + " guardado");

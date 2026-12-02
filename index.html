@@ -102,12 +102,15 @@
     </div>
 
     <div class="card">
-      <h2>Importar audio transcrito</h2>
-      <p class="hint">Si grabaste con la grabadora del celular (Grabadora de Google, Samsung o Notas de Voz de iPhone), exporta el texto y súbelo aquí.</p>
+      <h2>Importar audio o transcripción</h2>
+      <p class="hint">Si grabaste con la grabadora del celular (Grabadora de Google, Samsung, Notas de Voz de iPhone o un audio de WhatsApp), sube el <b>audio</b> y se transcribe en el servidor. Si ya tienes el texto, sube el archivo .txt / .srt / .vtt.</p>
       <div class="row">
-        <label class="btn" for="fileIn" style="display:inline-block">Subir archivo .txt / .srt / .vtt</label>
+        <label class="btn primary" for="audioIn" style="display:inline-block">Subir audio (m4a, mp3, wav, ogg…)</label>
+        <input type="file" id="audioIn" accept="audio/*,.m4a,.mp3,.wav,.ogg,.opus,.aac,.amr,.3gp,.flac,.webm" hidden>
+        <label class="btn" for="fileIn" style="display:inline-block">Subir texto .txt / .srt / .vtt</label>
         <input type="file" id="fileIn" accept=".txt,.srt,.vtt,text/plain" hidden>
       </div>
+      <span class="progress" id="impProg" hidden></span>
       <label for="pasteIn">O pega la transcripción
         <textarea id="pasteIn" placeholder="Pega aquí el texto de la reunión…"></textarea>
       </label>

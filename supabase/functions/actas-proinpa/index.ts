@@ -240,7 +240,7 @@ async function transcribir(reunion: string, n: number) {
   const r = await sql`select meta, asistentes from actas_proinpa.reuniones where id = ${reunion}`;
   const nombres = ((r[0]?.asistentes || []) as { n: string }[]).map((p) => p.n).filter(Boolean).slice(0, 60).join(", ");
   const ext = a[0].path.split(".").pop() || "webm";
-  const mime = ext === "m4a" ? "audio/mp4" : ext === "ogg" ? "audio/ogg" : "audio/webm";
+  const mime = ({ m4a: "audio/mp4", mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg" } as Record<string, string>)[ext] || "audio/webm";
   const prompt = `Reunión de la Fundación PROINPA, Bolivia. ${r[0]?.meta?.entidad || ""}. Participantes: ${nombres}`;
   const texto = (await sttTexto(STT, data, ext, mime, prompt)).trim();
   await sql`update actas_proinpa.audios set transcrito = true where reunion_id = ${reunion} and n = ${n}`;
@@ -340,7 +340,7 @@ Deno.serve(async (req) => {
       if (!uuid(b.reunion_id)) return fail("Reunión inválida.");
       const n = Math.max(0, Math.floor(Number(b.n) || 0));
       const tipo = String(b.tipo || "audio/webm");
-      const ext = /mp4|m4a|aac/.test(tipo) ? "m4a" : /ogg/.test(tipo) ? "ogg" : "webm";
+      const ext = /mpeg|mp3/.test(tipo) ? "mp3" : /wav/.test(tipo) ? "wav" : /mp4|m4a|aac/.test(tipo) ? "m4a" : /ogg/.test(tipo) ? "ogg" : "webm";
       const path = `reuniones/${b.reunion_id}/${String(n).padStart(4, "0")}.${ext}`;
       const { data, error } = await sb.storage.from(BUCKET).createSignedUploadUrl(path, { upsert: true });
       if (error || !data) return fail("No se pudo preparar la subida del audio.", 500);
